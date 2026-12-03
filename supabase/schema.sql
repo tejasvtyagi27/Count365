@@ -32,6 +32,10 @@ alter table public.tasks
 
 create index if not exists tasks_routine_idx on public.tasks (routine_id);
 
+-- Highlighted (important) tasks
+alter table public.tasks
+  add column if not exists highlight boolean not null default false;
+
 -- ---------- Row Level Security: every user only sees and changes their own rows ----------
 alter table public.tasks    enable row level security;
 alter table public.routines enable row level security;
