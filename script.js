@@ -29,6 +29,22 @@
       });
   }
 
+  /** Save a task's highlight flag to Supabase; revert the UI if it fails */
+  function syncHighlight(task, day, li, starBtn) {
+    const wanted = !!task.hl;
+    (task.ready || Promise.resolve())
+      .then(() => DB.setHighlight(task.id, wanted))
+      .catch(err => {
+        console.error(err);
+        task.hl = !wanted;
+        starBtn.classList.toggle('on', task.hl);
+        starBtn.textContent = task.hl ? '★' : '☆';
+        placeItem(li, task);
+        paintCell(day);
+        showToast('Could not save. Check your connection.');
+      });
+  }
+
   /** Delete a task in Supabase */
   function removeRemote(task) {
     (task.ready || Promise.resolve())
@@ -136,7 +152,8 @@
 
     el.className = 'cell ' + state
       + (pct === null ? ' empty' : '')
-      + (pct === 100  ? ' perfect' : '');
+      + (pct === 100  ? ' perfect' : '')
+      + (getTasks(day.k).some(x => x.hl) ? ' hl' : '');
 
     el.querySelector('.fill').style.height = (pct || 0) + '%';
 
@@ -369,8 +386,11 @@
       ? ` – ${t.length} task${t.length > 1 ? 's' : ''} – ${pct}%`
       : '';
 
+    const hl   = t.find(x => x.hl);
+    const star = hl ? ' – ★ ' + (hl.t.length > 28 ? hl.t.slice(0, 28) + '…' : hl.t) : '';
+
     tooltip.textContent = WEEKDAYS[day.d.getDay()] + ', '
-      + day.d.getDate() + ' ' + MONTH_NAMES[day.m] + info;
+      + day.d.getDate() + ' ' + MONTH_NAMES[day.m] + info + star;
     tooltip.style.left  = Math.min(e.clientX + 14, innerWidth - 230) + 'px';
     tooltip.style.top   = (e.clientY + 16) + 'px';
     tooltip.classList.add('on');
@@ -386,6 +406,18 @@
   const sheet = $('sheet');
   const list  = $('list');
   const input = $('in');
+
+  // "Highlight" toggle beside the add button
+  let starOn = false;
+  function setStar(on) {
+    starOn = on;
+    const b = $('star');
+    b.classList.toggle('on', on);
+    b.textContent = on ? '★' : '☆';
+    b.setAttribute('aria-pressed', String(on));
+    input.placeholder = on ? 'Add a highlight' : 'Add a task';
+  }
+  $('star').onclick = () => { setStar(!starOn); input.focus(); };
 
   /** Update the progress ring and task count inside the sheet */
   function updateRing() {
@@ -406,7 +438,7 @@
     const seen = new Set(getTasks(openDay.k).map(x => x.t));
     const out  = [];
     getTasks(days[openDay.i - 1].k).forEach(x => {
-      if (!x.done && !seen.has(x.t)) { seen.add(x.t); out.push(x.t); }
+      if (!x.done && !seen.has(x.t)) { seen.add(x.t); out.push({ t: x.t, hl: !!x.hl }); }
     });
     return out;
   }
@@ -423,10 +455,22 @@
     btn.hidden = false;
   }
 
-  /** Remove the empty-state placeholder if any real tasks exist */
+  /** Show a section heading only while that section has tasks */
   function syncEmptyState() {
-    const empty = list.querySelector('.emp');
-    if (empty) empty.remove();
+    list.querySelectorAll('.sec').forEach(s => { s.hidden = !s.querySelector('li'); });
+  }
+
+  /** Highlights first, then repeated tasks, then simple ones */
+  function sectionKey(task) { return task.hl ? 'hl' : task.rid ? 'rep' : 'simple'; }
+
+  /** Put a task item into its section */
+  function placeItem(li, task) {
+    list.querySelector('.sec[data-k="' + sectionKey(task) + '"] ul').appendChild(li);
+    syncEmptyState();
+  }
+
+  function clearSections() {
+    list.querySelectorAll('.sec ul').forEach(u => { u.innerHTML = ''; });
   }
 
   /** Confetti burst when a day reaches 100% */
@@ -450,7 +494,7 @@
 
   /** Build a single task list item */
   function buildTaskItem(taskObj, taskArray, delay) {
-    const li = mk('li', (taskObj.done ? 'done' : '') + (taskObj.rid ? ' rep' : ''));
+    const li = mk('li', (taskObj.done ? 'done' : '') + (taskObj.rid ? ' is-routine' : ''));
 
     if (delay !== undefined) {
       li.style.animationDelay = delay + 'ms';
@@ -493,8 +537,26 @@
       }, 300);
     };
 
+    // Highlight (star) button
+    const starBtn = mk('button', 'hlb' + (taskObj.hl ? ' on' : ''), taskObj.hl ? '★' : '☆');
+    starBtn.type = 'button';
+    starBtn.setAttribute('aria-label', 'Toggle highlight');
+    starBtn.onclick = () => {
+      const day = openDay;
+      taskObj.hl = !taskObj.hl;
+      starBtn.classList.toggle('on', taskObj.hl);
+      starBtn.textContent = taskObj.hl ? '★' : '☆';
+      li.style.animation = 'none';
+      void li.offsetWidth;
+      li.style.animation = 'slide .5s cubic-bezier(.2,1,.3,1)';
+      placeItem(li, taskObj);
+      syncHighlight(taskObj, day, li, starBtn);
+      paintCell(day);
+    };
+
     li.appendChild(checkBtn);
     li.appendChild(mk('span', 'tx', taskObj.t));
+    li.appendChild(starBtn);
     li.appendChild(delBtn);
     return li;
   }
@@ -507,11 +569,12 @@
     $('dt').textContent = d.getDate() + ' ' + MONTH_NAMES[d.getMonth()];
     $('mark').textContent = d.getDate();
 
-    list.innerHTML = '';
+    clearSections();
     const taskList = getTasks(openDay.k);
     taskList.forEach((task, n) => {
-      list.appendChild(buildTaskItem(task, taskList, 300 + n * 70));
+      placeItem(buildTaskItem(task, taskList, 300 + n * 70), task);
     });
+    setStar(false);
 
     syncEmptyState();
     updateRing();
@@ -633,19 +696,18 @@
 
     const day      = openDay;
     const taskList = (data[day.k] = data[day.k] || []);
-    const newTask  = { id: null, t: value, done: false };
+    const isHl     = starOn;
+    const newTask  = { id: null, t: value, done: false, rid: null, hl: isHl };
     taskList.push(newTask);
     input.value = '';
-
-    const emptyEl = list.querySelector('.emp');
-    if (emptyEl) emptyEl.remove();
+    setStar(false);
 
     const li = buildTaskItem(newTask, taskList);
-    list.appendChild(li);
+    placeItem(li, newTask);
     list.scrollTop = list.scrollHeight;
 
     // Save to Supabase; undo the task locally if saving fails
-    newTask.ready = DB.add(day.k, value)
+    newTask.ready = DB.add(day.k, value, isHl)
       .then(id => { newTask.id = id; })
       .catch(err => {
         console.error(err);
@@ -653,6 +715,7 @@
         if (idx > -1) taskList.splice(idx, 1);
         if (!taskList.length) delete data[day.k];
         li.remove();
+        syncEmptyState();
         if (openDay === day) updateRing();
         paintCell(day);
         updateStats();
@@ -675,7 +738,7 @@
     const btn = $('carry');
     btn.disabled = true;
     try {
-      const rows = await DB.addMany(texts.map(text => ({ day: day.k, text })));
+      const rows = await DB.addMany(texts.map(x => ({ day: day.k, text: x.t, highlight: x.hl })));
       addTasksLocal(rows);
       if (openDay === day) fillSheet();
     } catch (err) {
@@ -694,7 +757,7 @@
       const day = byKey.get(r.day);
       if (!day) return;                       // outside the year shown (appears next year)
       (data[r.day] = data[r.day] || []).push({
-        id: r.id, t: r.text, done: r.done, rid: r.routine_id || null
+        id: r.id, t: r.text, done: r.done, rid: r.routine_id || null, hl: !!r.highlight
       });
       touched.add(day);
     });
