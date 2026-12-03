@@ -11,7 +11,7 @@
     ? window.supabase.createClient(cfg.SUPABASE_URL, cfg.SUPABASE_ANON_KEY)
     : null;
 
-  const TASK_COLUMNS = 'id, day, text, done, routine_id';
+  const TASK_COLUMNS = 'id, day, text, done, routine_id, highlight';
 
   function check(res) {
     if (res.error) throw res.error;
@@ -40,14 +40,14 @@
       }
       const map = {};
       rows.forEach(r => {
-        (map[r.day] = map[r.day] || []).push({ id: r.id, t: r.text, done: r.done, rid: r.routine_id });
+        (map[r.day] = map[r.day] || []).push({ id: r.id, t: r.text, done: r.done, rid: r.routine_id, hl: r.highlight });
       });
       return map;
     },
 
     /** Insert a task; returns its new id. user_id is filled in by the database. */
-    async add(day, text) {
-      const row = check(await client.from('tasks').insert({ day, text }).select('id').single());
+    async add(day, text, highlight) {
+      const row = check(await client.from('tasks').insert({ day, text, highlight: !!highlight }).select('id').single());
       return row.id;
     },
 
@@ -65,6 +65,11 @@
     async setDone(id, done) {
       if (!id) return;
       check(await client.from('tasks').update({ done }).eq('id', id));
+    },
+
+    async setHighlight(id, highlight) {
+      if (!id) return;
+      check(await client.from('tasks').update({ highlight }).eq('id', id));
     },
 
     async remove(id) {
